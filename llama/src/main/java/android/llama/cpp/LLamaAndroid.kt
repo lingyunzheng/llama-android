@@ -30,6 +30,7 @@ class LLamaAndroid private constructor() {
         // 2. 优化了 string 的定义，支持转义字符
         val JSON_GRAMMAR = """
             root   ::= ws object ws
+
             value  ::= object | array | string | number | ("true" | "false" | "null") ws
             object ::= "{" ws ( string ":" ws value ("," ws string ":" ws value)* )? "}" ws
             array  ::= "[" ws ( value ("," ws value)* )? "]" ws

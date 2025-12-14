@@ -181,7 +181,7 @@ Java_com_example_llama_LLamaAndroid_loadModelInstance(
 
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx   = nCtx;
-    ctx_params.n_batch = 512;
+    ctx_params.n_batch = 256;
 
     llama_context* ctx_llama = llama_init_from_model(model, ctx_params);
     if (!ctx_llama) {
@@ -278,7 +278,7 @@ Java_com_example_llama_LLamaAndroid_generateStreamingInstance(
     }
 
     // 3. Batch Process
-    int batch_size = 512;
+    int batch_size = 256;
     llama_batch batch = llama_batch_init(batch_size, 0, 1);
 
     int n_past = 0;

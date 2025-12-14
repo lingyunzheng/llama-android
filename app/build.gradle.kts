@@ -95,6 +95,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
 
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.0")
+
 
     // Project modules
     implementation(project(":llama"))
@@ -168,7 +170,7 @@ tasks.create("pushModelsToDevice") {
 }
 
 // 在 assembleDebug 之后执行推送
-// afterEvaluate {
-//  tasks.findByName("assembleDebug")?.finalizedBy("pushModelsToDevice")
-//  tasks.findByName("installDebug")?.finalizedBy("pushModelsToDevice")
+ //afterEvaluate {
+ // tasks.findByName("assembleDebug")?.finalizedBy("pushModelsToDevice")
+ //tasks.findByName("installDebug")?.finalizedBy("pushModelsToDevice")
 //}

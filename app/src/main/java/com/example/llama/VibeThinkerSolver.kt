@@ -61,10 +61,11 @@ class VibeThinkerSolver(private val model: LLamaAndroid) {
                 model.send(
                     message = userMessage,
                     // formatChat = false, // 已删除
-                    maxTokens = 1500, // 增加 token 数以支持完整推理
-                    temperature = 0.7f,
+                    maxTokens = 40960, // 增加 token 数以支持完整推理
+                    temperature = 0.6f,
                     topP = 0.95f,
-                    topK = 40
+                    topK = -1,
+                    repeatPenalty = 1.1f
                 ).collect { event ->
                     val token = event.text
 

@@ -160,7 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         val model1 = LLamaAndroid.instance
                         // ✅ Model1 上下文设为 2048 (小模型，省内存)
-                        if (!model1.load(model1Path, nCtx = 2048)) {
+                        if (!model1.load(model1Path, nCtx = 8192)) {
                             throw Exception("Failed to load Model1")
                         }
 
