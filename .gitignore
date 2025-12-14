@@ -44,6 +44,10 @@ google-services.json
 
 # 资源文件
 assetpacks/install_time_assets/src/main/assets/
+*.onnx
+*.gguf
+app/src/main/assets/encoder_single.onnx
+app/src/main/assets/got_decoder_q4_k_m.gguf
 
 # 构建缓存
 .kotlin/

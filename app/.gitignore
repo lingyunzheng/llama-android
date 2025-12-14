@@ -1,1 +1,58 @@
 /build
+
+
+
+# Gradle files
+.gradle/
+build/
+gradle-*/
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# Log/OS Files
+*.log
+
+# Android Studio generated files and folders
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+output.json
+
+# IntelliJ
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+
+# Keystore files
+*.jks
+*.keystore
+
+# Google Services (e.g. APIs or Firebase)
+google-services.json
+
+# Android Profiling
+*.hprof
+
+# 模型文件 - 重要！
+*.gguf
+*.bin
+*.pth
+*.pkl
+*.h5
+*.model
+*.safetensors
+
+# 资源文件
+assetpacks/install_time_assets/src/main/assets/
+
+# 构建缓存
+.kotlin/
+
+# 编译输出
+*.so
+*.a
+*.o
