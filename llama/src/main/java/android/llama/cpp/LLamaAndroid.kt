@@ -76,7 +76,9 @@ class LLamaAndroid private constructor() {
         }
     }
 
+    // =================================================================================
     // JNI Interfaces
+    // =================================================================================
     private external fun loadModelInstance(id: String, model: String, mmproj: String?, nCtx: Int): Boolean
     private external fun freeInstance(id: String)
 
@@ -93,6 +95,19 @@ class LLamaAndroid private constructor() {
         repeatPenalty: Float,
         callback: TokenCallback
     )
+
+    // ✅ NEW: 混合架构核心接口 - 注入图片特征
+    // 对应 C++ 中的 Java_com_example_llama_LLamaAndroid_embedImageFeatures
+    private external fun embedImageFeatures(
+        id: String,
+        embeds: FloatArray,
+        nTokens: Int,
+        nEmbdDim: Int
+    ): Boolean
+
+    // =================================================================================
+    // Public API
+    // =================================================================================
 
     fun load(modelPath: String, nCtx: Int = 4096): Boolean = loadVision(modelPath, null, nCtx)
 
@@ -122,6 +137,19 @@ class LLamaAndroid private constructor() {
             }
         }
         activeInstanceId = null
+    }
+
+    /**
+     * ✅ NEW: 注入图片特征 (供 OCRModel 调用)
+     * 将 ONNX 视觉编码器计算出的 Embeddings 注入到 LLM 的 KV Cache 中
+     * @param embeddings float数组，来自 Vision Encoder 输出
+     * @param nTokens 图片 Token 数量 (通常 GOT-OCR 为 256)
+     * @param hiddenSize 维度 (通常 GOT-OCR 为 1024)
+     */
+    fun injectImageEmbeds(embeddings: FloatArray, nTokens: Int = 256, hiddenSize: Int = 1024): Boolean {
+        val currentId = activeInstanceId ?: return false
+        Log.d(TAG, "💉 Injecting ${embeddings.size} floats as image embeddings...")
+        return embedImageFeatures(currentId, embeddings, nTokens, hiddenSize)
     }
 
     /**
