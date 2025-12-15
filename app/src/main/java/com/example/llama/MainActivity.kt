@@ -1,5 +1,6 @@
 package com.example.llama
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -10,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +39,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // ✅ 保留你的文件检查代码 (GGUF模型)
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 Log.d(TAG, "📁 检查解题模型文件...")
@@ -72,15 +71,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun App(viewModel: MainViewModel) {
-    // 默认显示解题界面
     var currentTab by remember { mutableStateOf("solver") }
     var selectedRecord: HistoryRecord? by remember { mutableStateOf(null) }
 
-    // 如果 OCR 识别成功，自动切回 Solver 界面并把文字填入输入框
     val ocrResult by viewModel.ocrResult
+
     LaunchedEffect(ocrResult) {
         if (ocrResult.isNotEmpty()) {
-            // OCR 有结果后，自动切回解题界面
             currentTab = "solver"
         }
     }
@@ -89,21 +86,20 @@ fun App(viewModel: MainViewModel) {
         bottomBar = {
             if (selectedRecord == null) {
                 NavigationBar {
-                    // 1. 解题 Tab
                     NavigationBarItem(
                         selected = currentTab == "solver",
                         onClick = { currentTab = "solver" },
                         icon = { Text("🧠") },
                         label = { Text("解题") }
                     )
-                    // 2. 识图 Tab (新增)
+
                     NavigationBarItem(
                         selected = currentTab == "scanner",
                         onClick = { currentTab = "scanner" },
                         icon = { Text("📷") },
                         label = { Text("识图") }
                     )
-                    // 3. 历史 Tab
+
                     NavigationBarItem(
                         selected = currentTab == "history",
                         onClick = { currentTab = "history" },
@@ -116,16 +112,15 @@ fun App(viewModel: MainViewModel) {
     ) { padding ->
         Box(modifier = Modifier.padding(padding)) {
             if (selectedRecord != null) {
-                // 历史详情页 (假设你原来的代码有这个)
                 HistoryDetailScreen(
                     record = selectedRecord!!,
                     onBackPress = { selectedRecord = null }
                 )
             } else {
                 when (currentTab) {
-                    "solver" -> VibeThinkerScreen(viewModel) // 你原来的解题界面
-                    "scanner" -> OCRScreen(viewModel)        // 新增的 OCR 界面
-                    "history" -> HistoryScreen(              // 你原来的历史界面
+                    "solver" -> VibeThinkerScreen(viewModel)
+                    "scanner" -> OCRScreen(viewModel)
+                    "history" -> HistoryScreen(
                         viewModel = viewModel,
                         onRecordClick = { record -> selectedRecord = record }
                     )
@@ -135,27 +130,26 @@ fun App(viewModel: MainViewModel) {
     }
 }
 
-// ==========================================
-// 新增：OCR 扫描界面 (相机 + 相册)
-// ==========================================
 @Composable
 fun OCRScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
     val isRecognizing by viewModel.isRecognizing
     val progressInfo by viewModel.ocrProgress
 
-    // 用于保存相机拍照的临时 URI
+    // ✅ 关键修复：明确类型声明
+    var displayBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var tempImageUri by remember { mutableStateOf<Uri?>(null) }
-    // 显示在界面上的预览图
-    var displayBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var imageLoaded by remember { mutableStateOf(false) }
 
     // 相册选择器
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
+            Log.d("OCRScreen", "📸 Gallery selected: $it")
             displayBitmap = ImagePickerUtils.uriToBitmap(context, it)
-            viewModel.performOCR(it)
+            imageLoaded = true
+            viewModel.loadImageForOCR(it)
         }
     }
 
@@ -164,8 +158,10 @@ fun OCRScreen(viewModel: MainViewModel) {
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         if (success && tempImageUri != null) {
+            Log.d("OCRScreen", "📷 Camera captured: $tempImageUri")
             displayBitmap = ImagePickerUtils.uriToBitmap(context, tempImageUri!!)
-            viewModel.performOCR(tempImageUri!!)
+            imageLoaded = true
+            viewModel.loadImageForOCR(tempImageUri!!)
         }
     }
 
@@ -199,46 +195,117 @@ fun OCRScreen(viewModel: MainViewModel) {
             }
         }
 
-        if (isRecognizing) {
+        // 进度条
+        if (isRecognizing || progressInfo.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(progressInfo, modifier = Modifier.padding(top = 8.dp))
+            Text(
+                text = progressInfo.ifEmpty { "处理中..." },
+                modifier = Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            // 按钮：打开相册
-            Button(
-                onClick = { galleryLauncher.launch("image/*") },
-                enabled = !isRecognizing
+        // ✅ 按钮区域：分为"加载"和"识别"两个阶段
+        if (!imageLoaded) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Text("打开相册")
-            }
+                Button(
+                    onClick = { galleryLauncher.launch("image/*") },
+                    enabled = !isRecognizing
+                ) {
+                    Text("打开相册")
+                }
 
-            // 按钮：打开相机
-            Button(
-                onClick = {
-                    // 创建临时文件用于存放拍照结果
-                    val file = File(context.cacheDir, "temp_photo.jpg")
-                    val uri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider", // ⚠️ 注意：需要在 AndroidManifest 配置 FileProvider
-                        file
+                Button(
+                    onClick = {
+                        val file = File(context.cacheDir, "temp_photo.jpg")
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file
+                        )
+                        tempImageUri = uri
+                        cameraLauncher.launch(uri)
+                    },
+                    enabled = !isRecognizing
+                ) {
+                    Text("拍照")
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Button(
+                    onClick = { viewModel.performOCR() },
+                    enabled = !isRecognizing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("🔍 开始识别")
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Button(
+                    onClick = {
+                        displayBitmap = null
+                        imageLoaded = false
+                        viewModel.clearCachedImage()
+                    },
+                    enabled = !isRecognizing,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.outlinedButtonColors()
+                ) {
+                    Text("重新选择")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // 识别成功后显示结果预览
+        val ocrResult by viewModel.ocrResult
+        if (ocrResult.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        "识别结果：",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.Gray
                     )
-                    tempImageUri = uri
-                    cameraLauncher.launch(uri)
-                },
-                enabled = !isRecognizing
-            ) {
-                Text("拍照")
+                    Text(
+                        text = ocrResult,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "✅ 识别成功！结果已自动填入解题框。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.Green,
+                textAlign = TextAlign.Center
+            )
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+
         Text(
-            text = "识别成功后，题目会自动填入解题界面。",
-            style = MaterialTheme.typography.bodyMedium,
+            text = "提示：拍照或选图后，系统会验证图片。如果显示警告，请检查是否选择了正确的文档图片。",
+            style = MaterialTheme.typography.bodySmall,
             color = Color.Gray,
             textAlign = TextAlign.Center
         )

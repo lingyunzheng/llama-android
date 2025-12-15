@@ -1,0 +1,22 @@
+{
+  "type": "Linear",
+  "in_features": 1024,
+  "out_features": 1024,
+  "weight_shape": [
+    1024,
+    1024
+  ],
+  "bias_shape": [
+    1024
+  ],
+  "input_example": [
+    1,
+    256,
+    1024
+  ],
+  "output_example": [
+    1,
+    256,
+    1024
+  ]
+}
