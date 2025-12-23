@@ -13,21 +13,23 @@ import java.nio.FloatBuffer
 import java.util.Collections
 
 class MobileOCR(private val context: Context) {
-
     private val TAG = "MobileOCR"
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private var visionSession: OrtSession? = null
 
     companion object {
-        const val IMAGE_SIZE = 1024
-        const val VISION_DIM = 1024
-        const val VISION_TOKENS = 256
-        const val DECODER_DIM = 1024  // Qwen-0.5B hidden size
+        const val IMAGESIZE = 1024
+        const val VISIONDIM = 1024
+        const val VISIONTOKENS = 256
+        const val DECODERDIM = 1024 // Qwen-0.5B hidden size
+
         val MEAN = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
         val STD = floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
-        const val IM_START_TOKEN = 151857
-        const val IM_END_TOKEN = 151858
-        const val IM_PATCH_TOKEN = 151859
+
+        // Qwen tokenizer special tokens
+        const val IM_START_TOKEN = 151857  // <|im_start|>
+        const val IM_END_TOKEN = 151858    // <|im_end|>
+        const val IMAGE_TOKEN = 151859     // <image>
     }
 
     init {
@@ -35,12 +37,11 @@ class MobileOCR(private val context: Context) {
             val options = OrtSession.SessionOptions()
             options.setIntraOpNumThreads(4)
 
-            // 加载 Vision Encoder
+            // Load Vision Encoder
             val visionPath = copyAssetToFile("encoder_single.onnx")
-            Log.d(TAG, "🔍 Loading Vision Encoder from: $visionPath")
+            Log.d(TAG, "Loading Vision Encoder from $visionPath")
             visionSession = env.createSession(visionPath, options)
             Log.d(TAG, "✅ Vision Encoder ONNX loaded successfully")
-
         } catch (e: Exception) {
             Log.e(TAG, "❌ Init failed: ${e.message}", e)
         }
@@ -56,25 +57,23 @@ class MobileOCR(private val context: Context) {
         }
 
         val llama = LLamaAndroid.instance
+
         try {
-            // Step 1: 图像预处理
-            Log.d(TAG, "🔍 Step 1: Processing Image (${inputBitmap.width}x${inputBitmap.height})...")
+            // ========== Step 1: Process Image ==========
+            Log.d(TAG, "📷 Step 1: Processing Image (${inputBitmap.width}x${inputBitmap.height})...")
             val imageTensorBuffer = preprocessImage(inputBitmap)
 
-            // Step 2: 创建 ONNX Tensor
-            Log.d(TAG, "🔍 Step 2: Creating ONNX Tensor...")
+            // ========== Step 2: Create ONNX Tensor ==========
+            Log.d(TAG, "📊 Step 2: Creating ONNX Tensor...")
             val imageTensor = OnnxTensor.createTensor(
                 env,
                 imageTensorBuffer,
-                longArrayOf(1, 3, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
+                longArrayOf(1, 3, IMAGESIZE.toLong(), IMAGESIZE.toLong())
             )
 
-            // Step 3: Vision Encoder 推理
+            // ========== Step 3: Run Vision Encoder ==========
             Log.d(TAG, "🔍 Step 3: Running Vision Encoder ONNX...")
-            val visionOutput = visionSession!!.run(
-                Collections.singletonMap("input", imageTensor)
-            )
-
+            val visionOutput = visionSession!!.run(Collections.singletonMap("input", imageTensor))
             val outputTensor = visionOutput.get(0) as OnnxTensor
             val floatBuffer = outputTensor.floatBuffer
             val embeddings = FloatArray(floatBuffer.remaining())
@@ -82,57 +81,67 @@ class MobileOCR(private val context: Context) {
             visionOutput.close()
             imageTensor.close()
 
-            Log.d(TAG, "✅ Vision Encoder Output: ${embeddings.size} floats (shape: 1x${VISION_TOKENS}x${VISION_DIM})")
+            Log.d(TAG, "✅ Vision Encoder Output: ${embeddings.size} floats (shape: 1x${VISIONTOKENS}x${VISIONDIM})")
 
-            // Step 3.5: 简单线性投影（解决 decoder 输入维度问题）
-            Log.d(TAG, "🔍 Step 3.5: Applying simple projection...")
+            // ========== Step 3.5: Apply Projection ==========
+            Log.d(TAG, "🔄 Step 3.5: Applying projection...")
             val projectedEmbeddings = applySimpleProjection(embeddings)
             Log.d(TAG, "✅ Projection complete: ${projectedEmbeddings.size} floats")
 
-            // Step 4: 注入到 LLM
-            Log.d(TAG, "🔍 Step 4: Injecting embeddings into LLM...")
+            // ========== Step 4: Inject Embeddings into LLM ==========
+            Log.d(TAG, "💉 Step 4: Injecting embeddings into LLM...")
             val success = llama.injectImageEmbeds(
                 projectedEmbeddings,
-                nTokens = VISION_TOKENS,
-                hiddenSize = DECODER_DIM
+                nTokens = VISIONTOKENS,
+                hiddenSize = DECODERDIM
             )
-
-            Log.d(TAG, "💉 Injection result: $success")
+            Log.d(TAG, "📌 Injection result: $success")
             if (!success) {
                 return "Error: Failed to inject image embeddings"
             }
 
-            // Step 5: LLM 文本生成 - 重要：添加 IM_START_TOKEN
-            Log.d(TAG, "🔍 Step 5: Generating text with LLM...")
+            // ========== Step 5: Generate Text with LLM ==========
+            // ✅ 关键修复：使用 GOT 原项目的正确 prompt 格式
+            // Step 5 - 改为两个独立的 prompt
+            Log.d(TAG, "🚀 Step 5: Generating text with LLM...")
             val sb = StringBuilder()
 
-            // ✅ 官方 GOT-OCR2 格式：[IM_START] + embeddings + [IM_END] + "OCR:"
-            val ocr_prompt = "\u003cimage\u003eOCR:"  // 使用 <image> 作为占位符
+// ✅ 新策略：不在 prompt 里写 <image>，直接用纯文本 prompt
+            val systemPrompt = "<|im_start|>system\nYou are a helpful OCR assistant. Extract all visible text from the provided image accurately.<|im_end|>"
 
-            Log.d(TAG, "📝 Using prompt: '$ocr_prompt'")
-            Log.d(TAG, "⚙️ Parameters: temperature=0.5, topP=0.95, repeatPenalty=2.0")
+// 用户 prompt - 不包含 <image> 文本（因为 embeddings 已经注入了）
+            val userPrompt = "<|im_start|>user\nPlease extract all text from this image.\n<|im_end|><|im_start|>assistant\n"
+
+            val fullPrompt = systemPrompt + userPrompt
+
+            Log.d(TAG, "📝 System Prompt: $systemPrompt")
+            Log.d(TAG, "📝 User Prompt: $userPrompt")
+            Log.d(TAG, "⚙️  Parameters: temperature=0.5, topP=0.9, repeatPenalty=2.0")
 
             llama.send(
-                message = ocr_prompt,
+                message = fullPrompt,
                 grammar = "",
                 maxTokens = 2048,
-                temperature = 0.5f,    // 降低温度增加确定性
-                topP = 0.95f,
-                repeatPenalty = 2.0f   // 更强的重复惩罚
+                temperature = 0.5f,
+                topP = 0.9f,
+                topK = 40,
+                repeatPenalty = 2.0f,
+                stopStrings = "<|im_end|>"
             ).collect { tokenEvent ->
                 val text = tokenEvent.text
-                // 过滤掉重复的单词
-                if (text.trim().isNotEmpty()) {
-                    Log.d(TAG, "🔤 Token: '$text'")
+                if (text.trim().isNotEmpty()
+                    && text != "<|im_end|>"
+                    && text != "<|im_start|>") {
+                    Log.d(TAG, "🔤 Token: $text")
                     sb.append(text)
                     onTokenGenerated(text)
                 }
             }
 
+
             val result = sb.toString().trim()
             Log.d(TAG, "✅ OCR Complete. Result length: ${result.length}")
-            Log.d(TAG, "📄 Result:\n$result")
-
+            Log.d(TAG, "📄 Result: $result")
             return result
 
         } catch (e: Exception) {
@@ -142,34 +151,29 @@ class MobileOCR(private val context: Context) {
     }
 
     /**
-     * 简单的线性投影：从 VISION_DIM 到 DECODER_DIM
-     * 这模拟了 GOT-OCR2.0 中的线性变换
+     * Apply projection to align vision embeddings with LLM's embedding space
+     * GOT-OCR 2.0: 图像 embeddings (1024 dims) -> LLM (1024 dims)
+     * 由于维度相同，直接返回无需变换
      */
     private fun applySimpleProjection(embeddings: FloatArray): FloatArray {
-        // embeddings 的形状是 (1, 256, 1024)
-        // 我们需要保持 (1, 256, 1024) 但确保与 decoder 兼容
+        // embeddings shape: 1, 256, 1024 -> 1, 256, 1024 (for decoder)
+        // VISIONDIM = DECODERDIM = 1024，无需投影
 
-        // 简单方案：直接使用，因为 VISION_DIM == DECODER_DIM == 1024
-        // 但如果不匹配，需要这样做：
-
-        if (VISION_DIM == DECODER_DIM) {
-            // 维度一致，直接返回
-            Log.d(TAG, "   Projection: Dimensions match (${VISION_DIM} -> ${DECODER_DIM}), no transform needed")
+        if (VISIONDIM == DECODERDIM) {
+            Log.d(TAG, "✅ Projection: Dimensions match ($VISIONDIM -> $DECODERDIM), no transform needed")
             return embeddings
         }
 
-        // 如果维度不一致，执行简单的线性变换
-        Log.d(TAG, "   Projection: Transforming ${VISION_DIM} -> ${DECODER_DIM}")
-        val numTokens = VISION_TOKENS
-        val projectedSize = numTokens * DECODER_DIM
+        Log.d(TAG, "🔄 Projection: Transforming $VISIONDIM -> $DECODERDIM")
+        val numTokens = VISIONTOKENS
+        val projectedSize = numTokens * DECODERDIM
         val projected = FloatArray(projectedSize)
-
-        val ratio = DECODER_DIM.toFloat() / VISION_DIM.toFloat()
+        val ratio = DECODERDIM.toFloat() / VISIONDIM.toFloat()
 
         for (t in 0 until numTokens) {
-            for (d in 0 until DECODER_DIM) {
-                val srcIdx = t * VISION_DIM + (d * ratio).toInt().coerceIn(0, VISION_DIM - 1)
-                projected[t * DECODER_DIM + d] = embeddings[srcIdx]
+            for (d in 0 until DECODERDIM) {
+                val srcIdx = (t * VISIONDIM + (d * ratio).toInt().coerceIn(0, VISIONDIM - 1))
+                projected[t * DECODERDIM + d] = embeddings[srcIdx]
             }
         }
 
@@ -177,30 +181,30 @@ class MobileOCR(private val context: Context) {
     }
 
     /**
-     * 预处理图像：裁剪 + 缩放 + 归一化
+     * Preprocess image: normalize and convert to tensor format
      */
     private fun preprocessImage(bitmap: Bitmap): FloatBuffer {
-        Log.d(TAG, "🖼️ Preprocessing image...")
-        Log.d(TAG, "   Original size: ${bitmap.width}x${bitmap.height}")
+        Log.d(TAG, "🖼️  Preprocessing image...")
+        Log.d(TAG, "📐 Original size: ${bitmap.width}x${bitmap.height}")
 
-        val targetSize = IMAGE_SIZE
+        val targetSize = IMAGESIZE
         val croppedBitmap = cropToContent(bitmap)
-        Log.d(TAG, "   After crop: ${croppedBitmap.width}x${croppedBitmap.height}")
+        Log.d(TAG, "✂️  After crop: ${croppedBitmap.width}x${croppedBitmap.height}")
 
         val resizedBitmap = resizeWithPadding(croppedBitmap, targetSize)
-        Log.d(TAG, "   After resize: ${resizedBitmap.width}x${resizedBitmap.height}")
+        Log.d(TAG, "📏 After resize: ${resizedBitmap.width}x${resizedBitmap.height}")
 
         val pixels = IntArray(targetSize * targetSize)
         resizedBitmap.getPixels(pixels, 0, targetSize, 0, 0, targetSize, targetSize)
 
         val whiteCount = pixels.count { it == 0xFFFFFFFF.toInt() }
-        Log.d(TAG, "   White pixels: $whiteCount / ${pixels.size}")
+        Log.d(TAG, "⚪ White pixels: $whiteCount / ${pixels.size}")
 
         val byteBuffer = java.nio.ByteBuffer.allocateDirect(1 * 3 * targetSize * targetSize * 4)
         byteBuffer.order(java.nio.ByteOrder.nativeOrder())
         val buffer = byteBuffer.asFloatBuffer()
 
-        // RGB to normalized float
+        // RGB to normalized float (按 MEAN/STD 归一化)
         for (i in pixels.indices) {
             val r = ((pixels[i] shr 16) and 0xFF) / 255.0f
             val g = ((pixels[i] shr 8) and 0xFF) / 255.0f
@@ -217,14 +221,14 @@ class MobileOCR(private val context: Context) {
     }
 
     /**
-     * 自动裁剪白色边界
+     * Crop to content: remove white borders
      */
     private fun cropToContent(src: Bitmap): Bitmap {
         val w = src.width
         val h = src.height
         val step = when {
-            minOf(w, h) <= 300 -> 2
-            minOf(w, h) <= 800 -> 4
+            minOf(w, h) < 300 -> 2
+            minOf(w, h) < 800 -> 4
             else -> 8
         }
 
@@ -232,7 +236,7 @@ class MobileOCR(private val context: Context) {
             val r = (pixel shr 16) and 0xFF
             val g = (pixel shr 8) and 0xFF
             val b = pixel and 0xFF
-            return r >= 245 && g >= 245 && b >= 245
+            return r > 245 && g > 245 && b > 245
         }
 
         var minX = w
@@ -255,7 +259,7 @@ class MobileOCR(private val context: Context) {
         }
 
         if (!found) {
-            Log.d(TAG, "   Image is all-white, skipping crop")
+            Log.d(TAG, "⚠️  Image is all-white, skipping crop")
             return src
         }
 
@@ -267,38 +271,40 @@ class MobileOCR(private val context: Context) {
 
         val cropW = maxX - minX
         val cropH = maxY - minY
-        Log.d(TAG, "   Crop box: ($minX, $minY) to ($maxX, $maxY)")
 
+        Log.d(TAG, "✂️  Crop box: ($minX, $minY) to ($maxX, $maxY)...")
         return Bitmap.createBitmap(src, minX, minY, cropW, cropH)
     }
 
     /**
-     * 等比缩放 + 白色填充
+     * Resize with white padding
      */
     private fun resizeWithPadding(src: Bitmap, targetSize: Int): Bitmap {
         val srcW = src.width
         val srcH = src.height
-        val scale = minOf(targetSize.toFloat() / srcW, targetSize.toFloat() / srcH)
+        val scale = minOf(
+            targetSize.toFloat() / srcW,
+            targetSize.toFloat() / srcH
+        )
+
         val newW = (srcW * scale).toInt()
         val newH = (srcH * scale).toInt()
-
         val scaled = Bitmap.createScaledBitmap(src, newW, newH, true)
+
         val result = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
-
         canvas.drawColor(Color.WHITE)
 
         val offsetX = (targetSize - newW) / 2
         val offsetY = (targetSize - newH) / 2
-
         canvas.drawBitmap(scaled, offsetX.toFloat(), offsetY.toFloat(), null)
-        scaled.recycle()
 
+        scaled.recycle()
         return result
     }
 
     /**
-     * 从 assets 复制文件到 cache 目录
+     * Copy asset file to cache directory
      */
     private fun copyAssetToFile(assetName: String): String {
         val cacheDir = context.cacheDir
@@ -311,13 +317,13 @@ class MobileOCR(private val context: Context) {
                         input.copyTo(output)
                     }
                 }
-                Log.d(TAG, "✅ Copied $assetName to ${outFile.absolutePath}")
+                Log.d(TAG, "📋 Copied $assetName to ${outFile.absolutePath}")
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Failed to copy asset: $assetName", e)
+                Log.e(TAG, "❌ Failed to copy asset $assetName", e)
                 throw e
             }
         } else {
-            Log.d(TAG, "ℹ️ File already exists: $assetName")
+            Log.d(TAG, "✅ File already exists: $assetName")
         }
 
         return outFile.absolutePath

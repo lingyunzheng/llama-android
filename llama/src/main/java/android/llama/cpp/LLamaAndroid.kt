@@ -15,7 +15,6 @@ class LLamaAndroid private constructor() {
     private val TAG = "LLamaAndroidKt"
     private var activeInstanceId: String? = null
 
-    // Helper constant for JSON Grammar
     companion object {
         @Volatile
         private var _instance: LLamaAndroid? = null
@@ -25,19 +24,15 @@ class LLamaAndroid private constructor() {
                 _instance ?: LLamaAndroid().also { _instance = it }
             }
 
-        // ✅ 修复版 Grammar：
-        // 1. 将 root 修改为 "ws object ws"，允许前后有空格/换行
-        // 2. 优化了 string 的定义，支持转义字符
         val JSON_GRAMMAR = """
-            root   ::= ws object ws
-
-            value  ::= object | array | string | number | ("true" | "false" | "null") ws
-            object ::= "{" ws ( string ":" ws value ("," ws string ":" ws value)* )? "}" ws
-            array  ::= "[" ws ( value ("," ws value)* )? "]" ws
-            string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\"" ws
-            number ::= ("-"? ([0-9] | [1-9] [0-9]*)) ("." [0-9]+)? ([eE] [-+]? [0-9]+)? ws
-            ws     ::= [ \t\n]*
-        """.trimIndent()
+root ::= ws object ws
+value ::= object | array | string | number | ("true" | "false" | "null") ws
+object ::= "{" ws ( string ":" ws value ("," ws string ":" ws value)* )? "}" ws
+array ::= "[" ws ( value ("," ws value)* )? "]" ws
+string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\"" ws
+number ::= ("-"? ([0-9] | [1-9] [0-9]*)) ("." [0-9]+)? ([eE] [-+]? [0-9]+)? ws
+ws ::= [ \t\n]*
+""".trimIndent()
     }
 
     enum class TokenType {
@@ -57,12 +52,10 @@ class LLamaAndroid private constructor() {
                 inThinkingBlock = true
                 return TokenType.REASONING
             }
-
             if (tokenStr.contains(">")) {
                 inThinkingBlock = false
                 return TokenType.ANSWER
             }
-
             return if (inThinkingBlock) TokenType.REASONING else TokenType.ANSWER
         }
     }
@@ -79,25 +72,26 @@ class LLamaAndroid private constructor() {
     // =================================================================================
     // JNI Interfaces
     // =================================================================================
+
     private external fun loadModelInstance(id: String, model: String, mmproj: String?, nCtx: Int): Boolean
     private external fun freeInstance(id: String)
 
-    // ✅ NEW: Added 'grammar' parameter to JNI
+    // ✅ FIXED: 完整的 JNI 函数签名，包含所有参数
     private external fun generateStreamingInstance(
         id: String,
         prompt: String?,
-        grammar: String?, // New parameter
+        grammar: String?,
         imagePath: String?,
         maxTokens: Int,
         temperature: Float,
         topP: Float,
         topK: Int,
         repeatPenalty: Float,
+        stopStrings: String?,  // ✅ NEW: Stop strings parameter
         callback: TokenCallback
     )
 
-    // ✅ NEW: 混合架构核心接口 - 注入图片特征
-    // 对应 C++ 中的 Java_com_example_llama_LLamaAndroid_embedImageFeatures
+    // ✅ NEW: 注入图片特征接口
     private external fun embedImageFeatures(
         id: String,
         embeds: FloatArray,
@@ -115,7 +109,6 @@ class LLamaAndroid private constructor() {
         unload()
         val newId = UUID.randomUUID().toString()
         Log.d(TAG, "🚀 Loading model. Path: $modelPath, nCtx: $nCtx")
-
         val success = loadModelInstance(newId, modelPath, mmprojPath, nCtx)
         return if (success) {
             activeInstanceId = newId
@@ -155,16 +148,18 @@ class LLamaAndroid private constructor() {
     /**
      * Send a message to the model.
      * @param grammar If passed LLamaAndroid.JSON_GRAMMAR, forces JSON output.
+     * @param stopStrings Optional stop sequence (e.g., "\n" or "Assistant:")
      */
     fun send(
         message: String,
         imagePath: String? = null,
-        grammar: String = "", // ✅ NEW: Optional grammar parameter
+        grammar: String = "",
         maxTokens: Int = 4096,
         temperature: Float = 0.7f,
         topP: Float = 0.9f,
         topK: Int = 40,
-        repeatPenalty: Float = 1.1f
+        repeatPenalty: Float = 1.1f,
+        stopStrings: String = ""  // ✅ NEW: Optional stop strings parameter
     ): Flow<TokenEventWithType> = flow {
         val currentId = activeInstanceId
         if (currentId == null) {
@@ -192,13 +187,14 @@ class LLamaAndroid private constructor() {
                 generateStreamingInstance(
                     currentId,
                     message,
-                    grammar, // ✅ Pass grammar to C++
+                    grammar,  // ✅ Pass grammar to C++
                     imagePath,
                     maxTokens,
                     temperature,
                     topP,
                     topK,
                     repeatPenalty,
+                    stopStrings,  // ✅ Pass stopStrings to C++
                     callback
                 )
                 Log.d(TAG, "🧵 Background thread completed")
@@ -207,6 +203,7 @@ class LLamaAndroid private constructor() {
                 channel.close(e)
             }
         }
+
         thread.start()
 
         for (event in channel) {
